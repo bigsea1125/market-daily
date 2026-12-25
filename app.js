@@ -94,7 +94,13 @@ function render(key, s, t) {
 
 // 追加觀察股
 const STORE = 'market-daily:custom';
-const PROXY = u => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u);
+// GitHub Pages 直接使用 HTTPS 代理。每個標的依序請求，成功即停止。
+const PROXY_TIMEOUT_MS = 6000;
+const PROXY_ROUTES = [
+  { name: 'AllOrigins', prefix: 'https://api.allorigins.win/get?url=', wrapped: true },
+  { name: 'CorsProxy.io', prefix: 'https://corsproxy.io?' },
+  { name: 'CORS.dev', prefix: 'https://proxy.cors.dev/?url=' }
+];
 const BUILTIN = ['0050.TW', 'VOO', 'QQQM', 'BTC-USD', '^TWII', '^GSPC', '^IXIC'];
 const series = {}, results = {}, errors = {};
 let custom = [];
@@ -102,21 +108,121 @@ let custom = [];
 function normalize(text) {
   const s = String(text).trim().toUpperCase();
   if (!/^[A-Z0-9^][A-Z0-9.\-]{0,14}$/.test(s)) return null;
-  return /^\d{4,6}[A-Z]?$/.test(s) ? s + '.TW' : s;
+  return /^\d+$/.test(s) || /^\d{4,6}[A-Z]$/.test(s) ? s + '.TW' : s;
 }
 const save = () => { try { localStorage.setItem(STORE, JSON.stringify(custom)); } catch (e) { console.warn(e); } };
 const restore = () => { try { return JSON.parse(localStorage.getItem(STORE) || '[]').map(normalize).filter(Boolean); } catch { return []; } };
 
-async function fetchRemote(symbol) {
-  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=2y&interval=1d`;
-  const res = await fetch(PROXY(url), { signal: AbortSignal.timeout(20000) });
-  if (!res.ok) throw new Error('HTTP ' + res.status);
-  const r = (await res.json())?.chart?.result?.[0];
-  if (!r) throw new Error('查無資料');
-  const is24h = r.meta.instrumentType === 'CRYPTOCURRENCY';
-  const h = MT.clean(r.timestamp ?? [], r.indicators?.quote?.[0]?.close ?? [], is24h ? 'UTC' : r.meta.exchangeTimezoneName, new Date());
-  if (!h.close.length) throw new Error('查無資料');
-  return { ...h, is24h, quote: is24h ? MT.quoteOf(r.meta) : null };
+// 只顯示程式產生的錯誤訊息。代理回傳的 HTML、診斷文字都不放進頁面。
+class QuoteError extends Error {
+  constructor(message, kind = 'proxy') {
+    super(message);
+    this.kind = kind;
+  }
+}
+
+function decodeChart(payload, symbol) {
+  const chart = payload?.chart;
+  if (!chart || typeof chart !== 'object') throw new QuoteError('回應格式不符');
+  if (chart.error) {
+    const reason = String(chart.error.code || '') + ' ' + String(chart.error.description || '');
+    if (/not found|no data found|no data available|symbol may be delisted/i.test(reason))
+      throw new QuoteError('查無行情', 'missing');
+    throw new QuoteError('Yahoo 回應錯誤');
+  }
+  if (chart.result === null || (Array.isArray(chart.result) && !chart.result.length))
+    throw new QuoteError('查無行情', 'missing');
+  const r = chart.result?.[0];
+  if (!r || typeof r !== 'object') throw new QuoteError('行情格式不符');
+  const meta = r.meta || {};
+  if (meta.symbol && String(meta.symbol).toUpperCase() !== symbol)
+    throw new QuoteError('回傳代號不符');
+
+  const timestamps = r.timestamp, closes = r.indicators?.quote?.[0]?.close;
+  if ((Array.isArray(timestamps) && !timestamps.length) ||
+      (Array.isArray(closes) && !closes.length) ||
+      (meta.symbol && timestamps == null && closes == null))
+    throw new QuoteError('查無日線', 'missing');
+  if (!Array.isArray(timestamps) || !Array.isArray(closes) || timestamps.length !== closes.length)
+    throw new QuoteError('日期與收盤價不完整');
+  if (!closes.some(c => Number.isFinite(c) && c > 0))
+    throw new QuoteError('查無有效收盤價', 'missing');
+
+  // 維持原本 market-time.js 的去重、日期、時區與收盤判斷。
+  const is24h = meta.instrumentType === 'CRYPTOCURRENCY' || (!meta.instrumentType && /-USD$/.test(symbol));
+  const tz = is24h ? 'UTC' : meta.exchangeTimezoneName || (/\.TWO?$/.test(symbol) ? 'Asia/Taipei' : 'America/New_York');
+  const validCloses = closes.map((c, i) =>
+    Number.isFinite(timestamps[i]) && timestamps[i] > 0 && timestamps[i] < 8640000000000 ? c : null);
+  const h = MT.clean(timestamps, validCloses, tz, new Date());
+  if (!h.close.length) throw new QuoteError('尚無已收盤日線');
+  return { ...h, is24h, quote: is24h ? MT.quoteOf(meta) : null };
+}
+
+async function readRoute(route, encodedUrl, symbol, signal) {
+  const res = await fetch(route.prefix + encodedUrl, {
+    signal, mode: 'cors', credentials: 'omit', redirect: 'error',
+    referrerPolicy: 'no-referrer', cache: 'no-store'
+  });
+  if (!res.ok && res.status !== 404) {
+    res.body?.cancel().catch(() => {});
+    throw new QuoteError('HTTP ' + res.status);
+  }
+
+  let data;
+  try { data = await res.json(); }
+  catch {
+    if (res.status === 404) throw new QuoteError('HTTP 404', 'http404');
+    throw new QuoteError('非 JSON 回應');
+  }
+  if (route.wrapped) {
+    const code = Number(data?.status?.http_code);
+    if (code === 404) throw new QuoteError('Yahoo 查無代號', 'missing');
+    if (code >= 400) throw new QuoteError('Yahoo HTTP ' + code);
+    if (typeof data?.contents === 'string') {
+      try { data = JSON.parse(data.contents); }
+      catch { throw new QuoteError('AllOrigins 內容格式錯誤'); }
+    }
+  }
+  if (!res.ok && !data?.chart?.error) throw new QuoteError('HTTP 404', 'http404');
+  return decodeChart(data, symbol);
+}
+
+// 同一個 6 秒時限涵蓋連線與下載內容。換線前取消上一次請求並清理計時器。
+async function tryRoute(route, encodedUrl, symbol) {
+  const controller = new AbortController();
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new QuoteError('6 秒逾時'));
+      controller.abort();
+    }, PROXY_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([readRoute(route, encodedUrl, symbol, controller.signal), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchRemote(symbol, onProgress) {
+  const yahooUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=2y&interval=1d`;
+  const encodedUrl = encodeURIComponent(yahooUrl);
+  const attempts = [];
+  for (const [index, route] of PROXY_ROUTES.entries()) {
+    onProgress?.(symbol, index + 1, route.name);
+    try {
+      return await tryRoute(route, encodedUrl, symbol);
+    } catch (err) {
+      const failure = err instanceof QuoteError ? err : new QuoteError('連線失敗或跨域受阻');
+      attempts.push(failure);
+      console.warn('[行情]', symbol, route.name, failure.message);
+    }
+  }
+  // 先試完同一代號的所有線路。有查無行情或 404 才嘗試上櫃，單純斷線不換後綴。
+  if (attempts.some(e => e.kind === 'missing' || e.kind === 'http404'))
+    throw new QuoteError('查無行情', 'missing');
+  const detail = attempts.map((e, i) => PROXY_ROUTES[i].name + ' ' + e.message).join('、');
+  throw new QuoteError('三條線路均失敗，' + detail);
 }
 
 // 指標用完整日線；24H 標的的現價與漲跌改用最新報價
@@ -157,29 +263,46 @@ function put(symbol, data) {
 }
 
 async function add(text) {
-  let symbol = normalize(text);
-  if (!symbol) return '代號格式不正確';
-  if (BUILTIN.includes(symbol) || custom.includes(symbol)) return symbol + ' 已在清單中';
-  let data;
-  try { data = await fetchRemote(symbol); }
-  catch (e) {
-    // 台股代號在上市查不到時，改查上櫃
-    if (!(/^\d/.test(symbol) && symbol.endsWith('.TW') && e.message === 'HTTP 404')) return `${symbol} 抓取失敗（${e.message}）`;
-    symbol += 'O';
-    try { data = await fetchRemote(symbol); } catch (e2) { return `${symbol} 抓取失敗（${e2.message}）`; }
+  const input = String(text).trim().toUpperCase();
+  const first = normalize(input);
+  if (!first) return '代號格式不正確';
+  // 純數字先查上市。明確輸入後綴時尊重原選擇。
+  const numeric = /^\d+$/.test(input);
+  const choices = numeric ? [first, input + '.TWO'] : [first];
+  const existing = choices.find(k => BUILTIN.includes(k) || INDEXES.includes(k) || WATCH.includes(k) || custom.includes(k));
+  if (existing && !errors[existing]) return existing + ' 已在清單中';
+
+  const progress = (key, n, route) => {
+    $('message').textContent = `抓取中，${key}（${n}/${PROXY_ROUTES.length} ${route}）`;
+  };
+  for (const symbol of choices) {
+    let data;
+    try { data = await fetchRemote(symbol, progress); }
+    catch (e) {
+      if (e.kind === 'missing' && numeric && symbol === first) continue;
+      if (e.kind === 'missing' && numeric) return input + ' 上市與上櫃均查無行情';
+      return `${symbol} 抓取失敗（${e.message}）`;
+    }
+    // 完成資料解析後才記錄查到的實際代號，避免留下失敗或重複的觀察股。
+    const known = custom.includes(symbol);
+    if (!known) { custom.push(symbol); save(); }
+    put(symbol, data);
+    paint(symbol);
+    return (known ? '已更新 ' : '已新增 ') + symbol;
   }
-  if (custom.includes(symbol)) return symbol + ' 已在清單中';
-  custom.push(symbol); save(); put(symbol, data); paint(symbol);
-  return '已新增 ' + symbol;
 }
 
 $('add').onsubmit = async e => {
   e.preventDefault();
   const button = e.target.querySelector('button');
+  if (button.disabled) return;
   button.disabled = true;
   $('message').textContent = '抓取中';
-  $('message').textContent = await add($('code').value);
-  button.disabled = false;
+  try { $('message').textContent = await add($('code').value); }
+  catch (err) {
+    console.warn('新增觀察股失敗', err);
+    $('message').textContent = '新增失敗，請重新整理後再試';
+  } finally { button.disabled = false; }
 };
 $('watch').onclick = e => {
   const k = e.target.dataset.del;
