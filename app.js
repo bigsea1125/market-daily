@@ -192,7 +192,15 @@ function decodeChart(payload, symbol) {
     Number.isFinite(timestamps[i]) && timestamps[i] > 0 && timestamps[i] < 8640000000000 ? c : null);
   const h = MT.clean(timestamps, validCloses, tz, new Date());
   if (!h.close.length) throw new QuoteError('尚無已收盤日線');
-  const quote = is24h ? MT.quoteOf(meta) : null;
+  const latest = MT.quoteOf(meta);
+  if (!is24h && latest?.price > 0 && Number.isFinite(latest.time)) {
+    const mDay = new Date(latest.time * 1000).toLocaleString('sv-SE', { timeZone: tz }).slice(0, 10);
+    const nowStr = new Date().toLocaleString('sv-SE', { timeZone: tz });
+    const isClosed = mDay < nowStr.slice(0, 10) || (/\.TWO?$/.test(symbol) ? nowStr.slice(11, 16) >= '13:30' : nowStr.slice(11, 16) >= '16:00');
+    if (mDay > h.dates.at(-1) && isClosed) { h.dates.push(mDay); h.close.push(latest.price); }
+  }
+
+  const quote = is24h ? latest : null;
   const validQuote = quote && quote.price > 0 && Number.isFinite(quote.time) &&
     quote.time > 0 && quote.time < 8640000000000;
   return { ...h, is24h, quote: validQuote ? quote : null };
