@@ -1,0 +1,23 @@
+:root{color-scheme:dark;--bg:#0c1420;--panel:#131e2e;--line:#26364d;--text:#e4ebf5;--mute:#8d9db5;--red:#ff5d67;--green:#2ecc8f;--amber:#f2b84b}
+*{box-sizing:border-box;margin:0}
+body{background:var(--bg);color:var(--text);font:15px/1.6 "Noto Sans TC","Microsoft JhengHei",sans-serif;font-variant-numeric:tabular-nums}
+header,main{max-width:1100px;margin:auto;padding:16px}
+h1{font-size:22px}h2{font-size:17px}
+#source,footer{color:var(--mute);font-size:13px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
+.card,.panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:16px}
+.panel{margin:16px 0}
+.card strong{display:block;font-size:30px}
+.badge{display:inline-block;border:1px solid var(--amber);color:var(--amber);border-radius:4px;padding:0 8px;font-size:13px}
+.red{color:var(--red)}.green{color:var(--green)}
+.bar{display:flex;justify-content:space-between;gap:8px;margin-bottom:8px}
+select{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:4px;padding:4px 8px;font:inherit}
+.chart{position:relative;height:170px;margin-top:8px}
+.chart.big{height:340px}
+#diagnosis{margin-top:12px;border-left:3px solid var(--amber);padding-left:12px}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;white-space:nowrap}
+th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:right}
+th{color:var(--mute);font-weight:400}
+th:first-child,td:first-child{text-align:left;position:sticky;left:0;background:var(--panel)}
+@media(max-width:600px){.chart.big{height:260px}.chart{height:140px}header,main{padding:10px}}

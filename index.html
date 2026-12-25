@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>每日台股與美股技術面分析儀表板</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>台美股技術面日報</h1>
+  <p id="source">資料載入中</p>
+</header>
+<main>
+  <section id="overview" class="cards" aria-label="大盤技術總覽"></section>
+
+  <section class="panel">
+    <div class="bar">
+      <h2>技術指標圖</h2>
+      <select id="symbol" aria-label="選擇標的"></select>
+    </div>
+    <div class="chart big"><canvas id="price"></canvas></div>
+    <div class="chart"><canvas id="rsi"></canvas></div>
+    <div class="chart"><canvas id="macd"></canvas></div>
+    <p id="diagnosis"></p>
+  </section>
+
+  <section class="panel">
+    <h2>自選標的掃描</h2>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>標的</th><th>現價</th><th>均線排列</th><th>季線乖離</th><th>RSI(14)</th><th>MACD</th><th>支撐</th><th>壓力</th></tr></thead>
+        <tbody id="watch"></tbody>
+      </table>
+    </div>
+  </section>
+  <footer>指標為公式自動計算，僅供參考，不構成投資建議。</footer>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script src="data/market-data.js" onerror="this.remove()"></script>
+<script src="indicators.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

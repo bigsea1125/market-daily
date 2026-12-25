@@ -1,0 +1,10 @@
+//@version=6
+// 貼到 Pine 編輯器，套用在日線圖，再用「匯出圖表資料」下載 CSV
+indicator("market-daily verify", precision = 10)
+[dif, dea, hist] = ta.macd(close, 12, 26, 9)
+plot(ta.rsi(close, 14), "TV_RSI")
+plot(ta.ema(close, 12), "TV_EMA12")
+plot(ta.ema(close, 26), "TV_EMA26")
+plot(dif, "TV_DIF")
+plot(dea, "TV_DEA")
+plot(hist, "TV_HIST")
