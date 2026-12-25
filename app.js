@@ -1,10 +1,9 @@
+// 行情檔與內嵌範例只供大盤總覽使用，自選標的由使用者加入。
 const META = {
-  TAIEX: ['台股加權指數', 'TW', 23000], SPX: ['標普 500', 'US', 6000], NDX: ['那斯達克指數', 'US', 19500],
-  '0050': ['0050', 'TW', 52], VOO: ['VOO', 'US', 550], QQQM: ['QQQM', 'US', 215], BTC: ['BTC', 'US', 90000]
+  TAIEX: ['台股加權指數', 'TW', 23000], SPX: ['標普 500', 'US', 6000], NDX: ['那斯達克指數', 'US', 19500]
 };
-const INDEXES = ['TAIEX', 'SPX', 'NDX'], WATCH = ['0050', 'VOO', 'QQQM', 'BTC'];
+const INDEXES = ['TAIEX', 'SPX', 'NDX'];
 
-// 內嵌備援：僅在從未抓到真實資料時使用，固定亂數模擬
 function demoData() {
   let seed = 42;
   const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
@@ -12,9 +11,9 @@ function demoData() {
   for (let d = new Date(Date.UTC(2026, 0, 1)); dates.length < 130; d.setUTCDate(d.getUTCDate() + 1))
     if (d.getUTCDay() % 6) dates.push(d.toISOString().slice(0, 10));
   const symbols = {};
-  for (const [key, [, , base]] of Object.entries(META)) {
-    let p = base;
-    symbols[key] = { dates, close: dates.map(() => (p *= 1 + (rand() - 0.48) * (key === 'BTC' ? 0.05 : 0.02))) };
+  for (const key of INDEXES) {
+    let p = META[key][2];
+    symbols[key] = { dates, close: dates.map(() => (p *= 1 + (rand() - 0.48) * 0.02)) };
   }
   return { source: '內嵌模擬資料（非真實行情）', symbols };
 }
@@ -39,7 +38,7 @@ const taipei = t => new Date(t * 1000).toLocaleString('sv-SE', { timeZone: 'Asia
 function stamp(s) {
   const flag = s.demo ? '（模擬資料，非實際交易日）' : s.stale ? '（沿用快取）' : '';
   if (!s.is24h) return '收盤日 ' + s.dates.at(-1) + flag;
-  return '24H 即時（UTC 日線）' + (s.quote ? '，最新報價 ' + taipei(s.quote.time) + '（台灣時間）' : '，日線 ' + s.dates.at(-1) + flag);
+  return '24H 即時（UTC 日線）' + (s.quote ? '，最新報價 ' + taipei(s.quote.time) + '（台灣時間）' : '，暫無即時報價，顯示收盤日 ' + s.dates.at(-1) + flag);
 }
 
 // 成對過濾無效資料，單一標的壞掉不影響其他
@@ -101,17 +100,54 @@ const PROXY_ROUTES = [
   { name: 'CorsProxy.io', prefix: 'https://corsproxy.io?' },
   { name: 'CORS.dev', prefix: 'https://proxy.cors.dev/?url=' }
 ];
-const BUILTIN = ['0050.TW', 'VOO', 'QQQM', 'BTC-USD', '^TWII', '^GSPC', '^IXIC'];
+const INDEX_CODES = new Set([...INDEXES, '^TWII', '^GSPC', '^IXIC']);
+const CRYPTO = new Map([
+  ['BTC', 'BTC-USD'], ['ETH', 'ETH-USD'], ['SOL', 'SOL-USD'], ['XRP', 'XRP-USD']
+]);
+const CRYPTO_PAIRS = new Set(CRYPTO.values());
 const series = {}, results = {}, errors = {};
+const shortcuts = document.querySelectorAll('#quick button[data-code]');
+const pending = new Map();
 let custom = [];
+let actionId = 0;
 
+// 手動輸入、快捷按鈕及已儲存的代號一律使用相同的 Yahoo 代號。
 function normalize(text) {
-  const s = String(text).trim().toUpperCase();
+  if (typeof text !== 'string') return null;
+  const s = text.trim().toUpperCase();
   if (!/^[A-Z0-9^][A-Z0-9.\-]{0,14}$/.test(s)) return null;
-  return /^\d+$/.test(s) || /^\d{4,6}[A-Z]$/.test(s) ? s + '.TW' : s;
+  if (CRYPTO.has(s)) return CRYPTO.get(s);
+  if (/^\d+$/.test(s) || /^\d{4,6}[A-Z]$/.test(s)) return s.length <= 12 ? s + '.TW' : null;
+  return s;
 }
-const save = () => { try { localStorage.setItem(STORE, JSON.stringify(custom)); } catch (e) { console.warn(e); } };
-const restore = () => { try { return JSON.parse(localStorage.getItem(STORE) || '[]').map(normalize).filter(Boolean); } catch { return []; } };
+
+function candidates(text) {
+  const first = normalize(text);
+  if (!first) return [];
+  // 明確指定 .TW、.TWO 的查詢只使用該後綴。純數字保留前導零。
+  return /^\d+$/.test(text.trim()) ? [first, text.trim() + '.TWO'] : [first];
+}
+
+function save() {
+  try {
+    localStorage.setItem(STORE, JSON.stringify(custom));
+    $('storage-note').hidden = true;
+  } catch (e) {
+    $('storage-note').hidden = false;
+    console.warn('無法儲存自選清單', e);
+  }
+}
+
+function restore() {
+  try {
+    const list = JSON.parse(localStorage.getItem(STORE) || '[]');
+    if (!Array.isArray(list)) return [];
+    return [...new Set(list.map(normalize).filter(k => k && !INDEX_CODES.has(k)))];
+  } catch (e) {
+    console.warn('無法讀取自選清單', e);
+    return [];
+  }
+}
 
 // 只顯示程式產生的錯誤訊息。代理回傳的 HTML、診斷文字都不放進頁面。
 class QuoteError extends Error {
@@ -149,13 +185,17 @@ function decodeChart(payload, symbol) {
     throw new QuoteError('查無有效收盤價', 'missing');
 
   // 維持原本 market-time.js 的去重、日期、時區與收盤判斷。
-  const is24h = meta.instrumentType === 'CRYPTOCURRENCY' || (!meta.instrumentType && /-USD$/.test(symbol));
+  const is24h = CRYPTO_PAIRS.has(symbol) || meta.instrumentType === 'CRYPTOCURRENCY' ||
+    (!meta.instrumentType && /-USD$/.test(symbol));
   const tz = is24h ? 'UTC' : meta.exchangeTimezoneName || (/\.TWO?$/.test(symbol) ? 'Asia/Taipei' : 'America/New_York');
   const validCloses = closes.map((c, i) =>
     Number.isFinite(timestamps[i]) && timestamps[i] > 0 && timestamps[i] < 8640000000000 ? c : null);
   const h = MT.clean(timestamps, validCloses, tz, new Date());
   if (!h.close.length) throw new QuoteError('尚無已收盤日線');
-  return { ...h, is24h, quote: is24h ? MT.quoteOf(meta) : null };
+  const quote = is24h ? MT.quoteOf(meta) : null;
+  const validQuote = quote && quote.price > 0 && Number.isFinite(quote.time) &&
+    quote.time > 0 && quote.time < 8640000000000;
+  return { ...h, is24h, quote: validQuote ? quote : null };
 }
 
 async function readRoute(route, encodedUrl, symbol, signal) {
@@ -235,6 +275,33 @@ function compute(key) {
   results[key] = t;
 }
 
+// 相同代號若正在還原或新增，就共用這次請求。不同標的可分別載入。
+function requestQuote(symbol, progress) {
+  if (pending.has(symbol)) return pending.get(symbol);
+  const task = fetchRemote(symbol, progress).finally(() => {
+    pending.delete(symbol);
+    updateShortcuts();
+  });
+  pending.set(symbol, task);
+  updateShortcuts();
+  return task;
+}
+
+function updateShortcuts() {
+  for (const button of shortcuts) {
+    const code = button.dataset.code, choices = candidates(code);
+    const key = choices.find(k => custom.includes(k));
+    const busy = choices.some(k => pending.has(k));
+    const ready = Boolean(key && results[key]);
+    button.disabled = busy;
+    button.classList.toggle('added', ready);
+    button.textContent = (busy ? '… ' : ready ? '✓ ' : '+ ') + code;
+    button.title = busy ? '載入中 ' + code : ready ? '查看 ' + key + ' 技術指標圖' :
+      key ? '重新抓取 ' + key : '加入 ' + code;
+    button.setAttribute('aria-label', button.title);
+  }
+}
+
 function paint(selected = $('symbol').value) {
   $('overview').innerHTML = INDEXES.map(k => {
     const t = results[k], [name, market] = META[k];
@@ -243,15 +310,19 @@ function paint(selected = $('symbol').value) {
       <p class="${color(t.change, market)}">${t.points > 0 ? '+' : ''}${fmt(t.points)}（${pct(t.change)}）</p>
       <span class="badge">${t.rating}</span> <small>${stamp(series[k])}</small></article>`;
   }).join('');
-  $('watch').innerHTML = [...WATCH, ...custom].map(k => {
-    const t = results[k], del = custom.includes(k) ? ` <button type="button" class="del" data-del="${k}">刪除</button>` : '';
-    if (!t) return `<tr><td>${k}${del}</td><td colspan="7">${errors[k] ?? (custom.includes(k) ? '載入中' : '暫無資料')}</td></tr>`;
-    return `<tr><td>${k}${del}<small>${stamp(series[k])}</small></td><td class="${color(t.change, META[k][1])}">${fmt(t.price)}</td><td>${t.order}</td><td>${pct(t.bias)}</td>
-      <td>${rsiText(t.rsiNow)}</td><td>${t.macd}</td><td>${fmt(t.support)}</td><td>${fmt(t.resistance)}</td></tr>`;
-  }).join('');
-  $('symbol').innerHTML = Object.keys(META).map(k => `<option value="${k}">${META[k][0]}</option>`).join('');
-  if (META[selected]) $('symbol').value = selected;
-  const k = $('symbol').value;
+  $('watch').innerHTML = custom.length === 0
+    ? '<tr><td colspan="8" class="watch-empty">尚未加入觀察股，請在上方輸入代號或點選快捷按鈕加入。</td></tr>'
+    : custom.map(k => {
+      const t = results[k], del = ` <button type="button" class="del" data-del="${k}" aria-label="刪除 ${k}">刪除</button>`;
+      if (!t) return `<tr><td>${k}${del}</td><td colspan="7">${errors[k] ?? '載入中'}</td></tr>`;
+      return `<tr><td>${k}${del}<small>${stamp(series[k])}</small></td><td class="${color(t.change, META[k][1])}">${fmt(t.price)}</td><td>${t.order}</td><td>${pct(t.bias)}</td>
+        <td>${rsiText(t.rsiNow)}</td><td>${t.macd}</td><td>${fmt(t.support)}</td><td>${fmt(t.resistance)}</td></tr>`;
+    }).join('');
+  updateShortcuts();
+  const keys = [...INDEXES, ...custom];
+  $('symbol').innerHTML = keys.map(k => `<option value="${k}">${META[k][0]}</option>`).join('');
+  const k = keys.includes(selected) ? selected : INDEXES[0];
+  $('symbol').value = k;
   render(k, series[k], results[k]);
 }
 
@@ -262,76 +333,112 @@ function put(symbol, data) {
   compute(symbol);
 }
 
+// 兩個入口都走這裡。多個查詢先後完成時，只讓最近的操作切換圖表。
 async function add(text) {
-  const input = String(text).trim().toUpperCase();
-  const first = normalize(input);
-  if (!first) return '代號格式不正確';
-  // 純數字先查上市。明確輸入後綴時尊重原選擇。
-  const numeric = /^\d+$/.test(input);
-  const choices = numeric ? [first, input + '.TWO'] : [first];
-  const existing = choices.find(k => BUILTIN.includes(k) || INDEXES.includes(k) || WATCH.includes(k) || custom.includes(k));
-  if (existing && !errors[existing]) return existing + ' 已在清單中';
+  const id = ++actionId;
+  const tell = message => { if (id === actionId) $('message').textContent = message; };
+  const choices = candidates(text);
+  if (!choices.length) return tell('代號格式不正確');
+  if (INDEX_CODES.has(choices[0])) return tell('此指數已在大盤總覽中');
+  const existing = choices.find(k => custom.includes(k));
+  if (existing && results[existing]) {
+    paint(existing);
+    return tell(existing + ' 已在清單中，已切換技術指標圖');
+  }
 
   const progress = (key, n, route) => {
-    $('message').textContent = `抓取中，${key}（${n}/${PROXY_ROUTES.length} ${route}）`;
+    tell('抓取中，' + key + '（' + n + '/' + PROXY_ROUTES.length + ' ' + route + '）');
   };
-  for (const symbol of choices) {
+  // 已儲存的上櫃標的直接用 .TWO 重試，不必重新猜測市場。
+  const targets = existing ? [existing] : choices;
+  for (const symbol of targets) {
     let data;
-    try { data = await fetchRemote(symbol, progress); }
-    catch (e) {
-      if (e.kind === 'missing' && numeric && symbol === first) continue;
-      if (e.kind === 'missing' && numeric) return input + ' 上市與上櫃均查無行情';
-      return `${symbol} 抓取失敗（${e.message}）`;
+    try {
+      data = await requestQuote(symbol, progress);
+    } catch (e) {
+      if (existing && !custom.includes(existing)) return;
+      if (e.kind === 'missing' && targets.length === 2) {
+        if (symbol === targets[0]) continue;
+        return tell(text.trim() + ' 上市與上櫃均查無行情');
+      }
+      const detail = e instanceof QuoteError ? e.message : '請稍後再試';
+      if (existing) { errors[existing] = '抓取失敗（' + detail + '）'; paint(); }
+      return tell(symbol + ' 抓取失敗（' + detail + '）');
     }
-    // 完成資料解析後才記錄查到的實際代號，避免留下失敗或重複的觀察股。
+    // 還原或重試時使用者若已刪除這一筆，延遲回應不能把它加回去。
+    if (existing && !custom.includes(existing)) return;
+    put(symbol, data);
     const known = custom.includes(symbol);
     if (!known) { custom.push(symbol); save(); }
-    put(symbol, data);
-    paint(symbol);
-    return (known ? '已更新 ' : '已新增 ') + symbol;
+    paint(id === actionId ? symbol : undefined);
+    return tell((known ? '已更新 ' : '已新增 ') + symbol + '，已切換技術指標圖');
+  }
+}
+
+async function submitCode(text) {
+  try {
+    await add(text);
+  } catch (e) {
+    console.warn('新增觀察股失敗', e);
+    $('message').textContent = '新增失敗，請重新整理後再試';
   }
 }
 
 $('add').onsubmit = async e => {
   e.preventDefault();
-  const button = e.target.querySelector('button');
+  const button = $('add-button');
   if (button.disabled) return;
   button.disabled = true;
-  $('message').textContent = '抓取中';
-  try { $('message').textContent = await add($('code').value); }
-  catch (err) {
-    console.warn('新增觀察股失敗', err);
-    $('message').textContent = '新增失敗，請重新整理後再試';
-  } finally { button.disabled = false; }
+  try { await submitCode($('code').value); }
+  finally { button.disabled = false; }
 };
+for (const button of shortcuts) {
+  button.onclick = () => submitCode(button.dataset.code);
+}
+
 $('watch').onclick = e => {
   const k = e.target.dataset.del;
-  if (!k) return;
+  if (!custom.includes(k)) return;
+  actionId++;
   custom = custom.filter(x => x !== k);
   delete META[k]; delete series[k]; delete results[k]; delete errors[k];
-  save(); paint();
+  save();
+  paint();
+  $('message').textContent = '已刪除 ' + k;
 };
-$('symbol').onchange = () => { const k = $('symbol').value; render(k, series[k], results[k]); };
+$('symbol').onchange = () => {
+  actionId++;
+  $('message').textContent = '';
+  const k = $('symbol').value;
+  render(k, series[k], results[k]);
+};
 
+// 不等大盤資料下載。自選只從這個瀏覽器的清單還原，每一筆獨立取得行情。
+custom = restore();
+for (const k of custom) META[k] = [k, /\.TWO?$/.test(k) ? 'TW' : 'US'];
+paint();
+custom.forEach(async k => {
+  try {
+    const data = await requestQuote(k);
+    if (custom.includes(k)) put(k, data);
+  } catch (e) {
+    const detail = e instanceof QuoteError ? e.message : '請稍後再試';
+    if (custom.includes(k)) errors[k] = '抓取失敗（' + detail + '），請重新加入以重試';
+  }
+  if (custom.includes(k)) paint();
+});
+
+// 即使行情檔含有舊的自選資料，也只讀取三個大盤指數。
 loadData().then(data => {
-  const demo = data.source.includes('模擬');
-  for (const k of Object.keys(META)) {
+  const source = data?.source || '本機行情檔';
+  const demo = source.includes('模擬');
+  for (const k of INDEXES) {
     try {
-      const s = prepare(data.symbols?.[k], data.dates);
-      if (s) { series[k] = { ...s, demo, is24h: k === 'BTC' }; compute(k); }
+      const s = prepare(data?.symbols?.[k], data?.dates);
+      if (s) { series[k] = { ...s, demo, is24h: false }; compute(k); }
     } catch (e) { console.warn(k, e); }
   }
-  $('source').textContent = '資料來源：' + data.source + (data.updatedAt ? '，資料查詢時間 ' + new Date(data.updatedAt).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' }) : '');
-  custom = restore();
-  custom.forEach(k => (META[k] = [k, /\.TWO?$/.test(k) ? 'TW' : 'US']));
+  $('source').textContent = '大盤資料來源：' + source + (data?.updatedAt ? '，資料查詢時間 ' +
+    new Date(data.updatedAt).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' }) : '');
   paint();
-  // BTC 開啟網頁時再抓一次最新報價；失敗就維持檔案資料
-  fetchRemote('BTC-USD').then(d => { series.BTC = d; compute('BTC'); paint(); }).catch(e => console.warn('BTC', e));
-  custom.forEach(async k => {
-    try {
-      const d = await fetchRemote(k);
-      if (custom.includes(k)) put(k, d);
-    } catch (e) { if (custom.includes(k)) errors[k] = `抓取失敗（${e.message}），請稍後重新整理`; }
-    paint();
-  });
-}).catch(e => { $('source').textContent = '資料讀取失敗：' + e.message; });
+}).catch(e => { $('source').textContent = '大盤資料讀取失敗：' + e.message; });

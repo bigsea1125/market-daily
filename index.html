@@ -5,6 +5,27 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>每日台股與美股技術面分析儀表板</title>
 <link rel="stylesheet" href="style.css">
+<style>
+  .quick{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:12px 0}
+  .quick-label{font-size:13px;color:var(--mute);margin-right:4px}
+  .quick button{
+    border:1px solid var(--line);border-radius:999px;background:var(--bg);color:var(--text);
+    padding:6px 12px;min-height:34px;font:inherit;font-size:14px;white-space:nowrap;cursor:pointer
+  }
+  .quick button.added{color:var(--green);border-color:#2a6b59}
+  .quick button:enabled:hover{color:var(--amber);border-color:currentColor}
+  .quick button:focus-visible{outline:2px solid var(--amber);outline-offset:3px}
+  .quick button:disabled,.add button:disabled{opacity:.65;cursor:progress}
+  #message,#storage-note{font-size:14px;color:var(--amber);overflow-wrap:anywhere}
+  #watch .watch-empty{position:static;padding:18px 6px;text-align:center;white-space:normal;color:var(--mute)}
+  @media(max-width:800px){
+    .quick{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px 6px}
+    .quick-label{grid-column:1/-1}
+    .quick button{font-size:13px;padding:7px 1px;min-height:40px}
+    table:has(.watch-empty) thead{display:none}
+  }
+  @media(max-width:335px){.quick{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style>
 </head>
 <body>
 <header>
@@ -28,10 +49,22 @@
   <section class="panel">
     <h2>自選標的掃描</h2>
     <form id="add" class="add">
-      <input id="code" required maxlength="15" aria-label="股票代號" placeholder="例如 2330、NVDA、ETH-USD">
-      <button>+ 新增觀察股</button>
+      <input id="code" required maxlength="15" aria-label="台股、美股或加密貨幣代號" placeholder="例如 2330、NVDA、BTC" autocomplete="off" spellcheck="false">
+      <button type="submit" id="add-button">+ 新增觀察股</button>
     </form>
+    <div id="quick" class="quick" role="group" aria-labelledby="quick-label">
+      <span class="quick-label" id="quick-label">一鍵快速加入</span>
+      <button type="button" data-code="0050">+ 0050</button>
+      <button type="button" data-code="2330">+ 2330</button>
+      <button type="button" data-code="VOO">+ VOO</button>
+      <button type="button" data-code="QQQM">+ QQQM</button>
+      <button type="button" data-code="BTC">+ BTC</button>
+      <button type="button" data-code="ETH">+ ETH</button>
+      <button type="button" data-code="SOL">+ SOL</button>
+      <button type="button" data-code="XRP">+ XRP</button>
+    </div>
     <p id="message" role="status"></p>
+    <p id="storage-note" role="alert" hidden>瀏覽器無法儲存自選清單，重新整理後可能遺失變更。</p>
     <div class="scroll">
       <table>
         <thead><tr><th>標的</th><th>現價</th><th>均線排列</th><th>季線乖離</th><th>RSI(14)</th><th>MACD</th><th>支撐</th><th>壓力</th></tr></thead>
