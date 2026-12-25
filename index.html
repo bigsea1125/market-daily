@@ -27,6 +27,11 @@
 
   <section class="panel">
     <h2>自選標的掃描</h2>
+    <form id="add" class="add">
+      <input id="code" required maxlength="15" aria-label="股票代號" placeholder="例如 2330、NVDA、ETH-USD">
+      <button>+ 新增觀察股</button>
+    </form>
+    <p id="message" role="status"></p>
     <div class="scroll">
       <table>
         <thead><tr><th>標的</th><th>現價</th><th>均線排列</th><th>季線乖離</th><th>RSI(14)</th><th>MACD</th><th>支撐</th><th>壓力</th></tr></thead>
@@ -39,6 +44,7 @@
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="data/market-data.js" onerror="this.remove()"></script>
 <script src="indicators.js"></script>
+<script src="market-time.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

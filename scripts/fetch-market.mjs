@@ -4,6 +4,7 @@ import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import '../indicators.js';
+import '../market-time.js';
 
 export const SOURCE = 'Yahoo Finance';
 const TW = 'Asia/Taipei', NY = 'America/New_York';
@@ -12,40 +13,7 @@ export const SYMBOLS = {
   VOO: ['VOO', NY], QQQM: ['QQQM', NY], BTC: ['BTC-USD', 'UTC']
 };
 
-function local(date, tz) {
-  const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
-    timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
-  }).formatToParts(date).map(x => [x.type, x.value]));
-  return { date: `${p.year}-${p.month}-${p.day}`, minutes: +p.hour * 60 + +p.minute };
-}
-
-// 美股提前收盤：感恩節隔天、週一至週四的 12/24 與 7/3
-export function earlyClose(date) {
-  const d = new Date(date + 'T12:00:00Z'), wd = d.getUTCDay(), md = date.slice(5);
-  if (md === '12-24') return wd >= 1 && wd <= 4;
-  if (md === '07-03') return wd >= 1 && wd <= 4;
-  return date.slice(5, 7) === '11' && wd === 5 && d.getUTCDate() >= 23 && d.getUTCDate() <= 29;
-}
-
-export function isClosed(date, tz, now) {
-  const n = local(now, tz);
-  if (date !== n.date) return date < n.date;
-  if (tz === 'UTC') return false;
-  // 收盤後多留緩衝：台股 14:00；美股 16:15，提前收盤日 13:15
-  return n.minutes >= (tz === TW ? 840 : earlyClose(date) ? 795 : 975);
-}
-
-export function clean(timestamps, closes, tz, now) {
-  const map = new Map();
-  timestamps.forEach((t, i) => {
-    const c = closes[i];
-    if (!Number.isFinite(c) || c <= 0) return;
-    const date = local(new Date(t * 1000), tz).date;
-    if (isClosed(date, tz, now)) map.set(date, c);
-  });
-  const dates = [...map.keys()].sort();
-  return { dates, close: dates.map(d => map.get(d)) };
-}
+export const { local, earlyClose, isClosed, clean, quoteOf } = globalThis.MT;
 
 async function download(symbol, tz, fetcher, now) {
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=2y&interval=1d`;
@@ -54,6 +22,8 @@ async function download(symbol, tz, fetcher, now) {
   const r = (await res.json())?.chart?.result?.[0];
   const h = clean(r?.timestamp ?? [], r?.indicators?.quote?.[0]?.close ?? [], tz, now);
   if (h.dates.length < 200) throw new Error(`有效資料僅 ${h.dates.length} 筆`);
+  // 加密貨幣另存最新報價（24 小時交易）
+  if (tz === 'UTC') h.quote = quoteOf(r.meta);
   return h;
 }
 

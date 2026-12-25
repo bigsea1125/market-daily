@@ -35,7 +35,12 @@ const fmt = v => v == null ? '無資料' : v.toLocaleString('zh-TW', { maximumFr
 const pct = v => v == null ? '無資料' : (v > 0 ? '+' : '') + v.toFixed(2) + '%';
 const color = (v, market) => v == null ? '' : (v >= 0) === (market === 'TW') ? 'red' : 'green';
 const rsiText = v => v == null ? '無資料' : v.toFixed(1) + (v > 70 ? ' 超買' : v < 30 ? ' 超賣' : '');
-const stamp = (s) => '收盤日 ' + s.dates.at(-1) + (s.stale ? '（沿用快取）' : '');
+const taipei = t => new Date(t * 1000).toLocaleString('sv-SE', { timeZone: 'Asia/Taipei' }).slice(0, 16);
+function stamp(s) {
+  const flag = s.demo ? '（模擬資料，非實際交易日）' : s.stale ? '（沿用快取）' : '';
+  if (!s.is24h) return '收盤日 ' + s.dates.at(-1) + flag;
+  return '24H 即時（UTC 日線）' + (s.quote ? '，最新報價 ' + taipei(s.quote.time) + '（台灣時間）' : '，日線 ' + s.dates.at(-1) + flag);
+}
 
 // 成對過濾無效資料，單一標的壞掉不影響其他
 function prepare(raw, sharedDates) {
@@ -43,7 +48,7 @@ function prepare(raw, sharedDates) {
   (raw?.close ?? []).forEach((c, i) => {
     if (Number.isFinite(c) && c > 0 && dates[i]) { close.push(c); days.push(dates[i]); }
   });
-  return close.length ? { dates: days, close, stale: raw.stale } : null;
+  return close.length ? { dates: days, close, stale: raw.stale, quote: raw.quote } : null;
 }
 
 function diagnose(s, t) {
@@ -87,15 +92,44 @@ function render(key, s, t) {
   ]);
 }
 
-loadData().then(data => {
-  const series = {}, results = {};
-  for (const k of Object.keys(META)) {
-    try {
-      series[k] = prepare(data.symbols?.[k], data.dates);
-      if (series[k]) results[k] = TA.analyze(series[k].close);
-    } catch (e) { console.warn(k, e); series[k] = null; }
+// 追加觀察股
+const STORE = 'market-daily:custom';
+const PROXY = u => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u);
+const BUILTIN = ['0050.TW', 'VOO', 'QQQM', 'BTC-USD', '^TWII', '^GSPC', '^IXIC'];
+const series = {}, results = {}, errors = {};
+let custom = [];
+
+function normalize(text) {
+  const s = String(text).trim().toUpperCase();
+  if (!/^[A-Z0-9^][A-Z0-9.\-]{0,14}$/.test(s)) return null;
+  return /^\d{4,6}[A-Z]?$/.test(s) ? s + '.TW' : s;
+}
+const save = () => { try { localStorage.setItem(STORE, JSON.stringify(custom)); } catch (e) { console.warn(e); } };
+const restore = () => { try { return JSON.parse(localStorage.getItem(STORE) || '[]').map(normalize).filter(Boolean); } catch { return []; } };
+
+async function fetchRemote(symbol) {
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=2y&interval=1d`;
+  const res = await fetch(PROXY(url), { signal: AbortSignal.timeout(20000) });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  const r = (await res.json())?.chart?.result?.[0];
+  if (!r) throw new Error('查無資料');
+  const is24h = r.meta.instrumentType === 'CRYPTOCURRENCY';
+  const h = MT.clean(r.timestamp ?? [], r.indicators?.quote?.[0]?.close ?? [], is24h ? 'UTC' : r.meta.exchangeTimezoneName, new Date());
+  if (!h.close.length) throw new Error('查無資料');
+  return { ...h, is24h, quote: is24h ? MT.quoteOf(r.meta) : null };
+}
+
+// 指標用完整日線；24H 標的的現價與漲跌改用最新報價
+function compute(key) {
+  const s = series[key], t = TA.analyze(s.close);
+  if (s.is24h && s.quote) {
+    const prev = s.close.at(-1);
+    Object.assign(t, { price: s.quote.price, points: s.quote.price - prev, change: (s.quote.price / prev - 1) * 100 });
   }
-  $('source').textContent = '資料來源：' + data.source + (data.updatedAt ? '，資料查詢時間 ' + new Date(data.updatedAt).toLocaleString('zh-TW') : '');
+  results[key] = t;
+}
+
+function paint(selected = $('symbol').value) {
   $('overview').innerHTML = INDEXES.map(k => {
     const t = results[k], [name, market] = META[k];
     if (!t) return `<article class="card"><h2>${name}</h2><p>暫無資料</p></article>`;
@@ -103,14 +137,78 @@ loadData().then(data => {
       <p class="${color(t.change, market)}">${t.points > 0 ? '+' : ''}${fmt(t.points)}（${pct(t.change)}）</p>
       <span class="badge">${t.rating}</span> <small>${stamp(series[k])}</small></article>`;
   }).join('');
-  $('watch').innerHTML = WATCH.map(k => {
-    const t = results[k], market = META[k][1];
-    if (!t) return `<tr><td>${k}</td><td colspan="7">暫無資料</td></tr>`;
-    return `<tr><td>${k}<br><small>${stamp(series[k])}</small></td><td class="${color(t.change, market)}">${fmt(t.price)}</td><td>${t.order}</td><td>${pct(t.bias)}</td>
+  $('watch').innerHTML = [...WATCH, ...custom].map(k => {
+    const t = results[k], del = custom.includes(k) ? ` <button type="button" class="del" data-del="${k}">刪除</button>` : '';
+    if (!t) return `<tr><td>${k}${del}</td><td colspan="7">${errors[k] ?? (custom.includes(k) ? '載入中' : '暫無資料')}</td></tr>`;
+    return `<tr><td>${k}${del}<small>${stamp(series[k])}</small></td><td class="${color(t.change, META[k][1])}">${fmt(t.price)}</td><td>${t.order}</td><td>${pct(t.bias)}</td>
       <td>${rsiText(t.rsiNow)}</td><td>${t.macd}</td><td>${fmt(t.support)}</td><td>${fmt(t.resistance)}</td></tr>`;
   }).join('');
   $('symbol').innerHTML = Object.keys(META).map(k => `<option value="${k}">${META[k][0]}</option>`).join('');
-  const show = () => { const k = $('symbol').value; render(k, series[k], results[k]); };
-  $('symbol').onchange = show;
-  show();
+  if (META[selected]) $('symbol').value = selected;
+  const k = $('symbol').value;
+  render(k, series[k], results[k]);
+}
+
+function put(symbol, data) {
+  META[symbol] = [symbol, /\.TWO?$/.test(symbol) ? 'TW' : 'US'];
+  series[symbol] = data;
+  delete errors[symbol];
+  compute(symbol);
+}
+
+async function add(text) {
+  let symbol = normalize(text);
+  if (!symbol) return '代號格式不正確';
+  if (BUILTIN.includes(symbol) || custom.includes(symbol)) return symbol + ' 已在清單中';
+  let data;
+  try { data = await fetchRemote(symbol); }
+  catch (e) {
+    // 台股代號在上市查不到時，改查上櫃
+    if (!(/^\d/.test(symbol) && symbol.endsWith('.TW') && e.message === 'HTTP 404')) return `${symbol} 抓取失敗（${e.message}）`;
+    symbol += 'O';
+    try { data = await fetchRemote(symbol); } catch (e2) { return `${symbol} 抓取失敗（${e2.message}）`; }
+  }
+  if (custom.includes(symbol)) return symbol + ' 已在清單中';
+  custom.push(symbol); save(); put(symbol, data); paint(symbol);
+  return '已新增 ' + symbol;
+}
+
+$('add').onsubmit = async e => {
+  e.preventDefault();
+  const button = e.target.querySelector('button');
+  button.disabled = true;
+  $('message').textContent = '抓取中';
+  $('message').textContent = await add($('code').value);
+  button.disabled = false;
+};
+$('watch').onclick = e => {
+  const k = e.target.dataset.del;
+  if (!k) return;
+  custom = custom.filter(x => x !== k);
+  delete META[k]; delete series[k]; delete results[k]; delete errors[k];
+  save(); paint();
+};
+$('symbol').onchange = () => { const k = $('symbol').value; render(k, series[k], results[k]); };
+
+loadData().then(data => {
+  const demo = data.source.includes('模擬');
+  for (const k of Object.keys(META)) {
+    try {
+      const s = prepare(data.symbols?.[k], data.dates);
+      if (s) { series[k] = { ...s, demo, is24h: k === 'BTC' }; compute(k); }
+    } catch (e) { console.warn(k, e); }
+  }
+  $('source').textContent = '資料來源：' + data.source + (data.updatedAt ? '，資料查詢時間 ' + new Date(data.updatedAt).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' }) : '');
+  custom = restore();
+  custom.forEach(k => (META[k] = [k, /\.TWO?$/.test(k) ? 'TW' : 'US']));
+  paint();
+  // BTC 開啟網頁時再抓一次最新報價；失敗就維持檔案資料
+  fetchRemote('BTC-USD').then(d => { series.BTC = d; compute('BTC'); paint(); }).catch(e => console.warn('BTC', e));
+  custom.forEach(async k => {
+    try {
+      const d = await fetchRemote(k);
+      if (custom.includes(k)) put(k, d);
+    } catch (e) { if (custom.includes(k)) errors[k] = `抓取失敗（${e.message}），請稍後重新整理`; }
+    paint();
+  });
 }).catch(e => { $('source').textContent = '資料讀取失敗：' + e.message; });
